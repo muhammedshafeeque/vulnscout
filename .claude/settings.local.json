@@ -3,7 +3,8 @@
     "allow": [
       "Skill(claude-api)",
       "Bash(npx tsc:*)",
-      "Bash(node:*)"
+      "Bash(node:*)",
+      "Bash(npm install:*)"
     ]
   }
 }

@@ -2,6 +2,7 @@
  * Orchestrator — VulnScout v2 Brain
  * Claude Opus 4.6 + adaptive thinking + max effort
  * Coordinates hacker, cli-dev, documenter; uses Mistral intel + Gemini analysis
+ * Fallback: Agent SDK → Direct API → Mistral → Gemini
  */
 
 import { readFileSync } from "fs";
@@ -9,6 +10,10 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { query, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeLimiter } from "../lib/rateLimiter.js";
+import { runClaudeDirectAgent } from "../lib/claudeDirectClient.js";
+import { runWithFallback } from "../lib/fallbackRouter.js";
+import { askMistral } from "../lib/mistralClient.js";
+import { askGemini } from "../lib/geminiClient.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -95,25 +100,52 @@ const SUBAGENTS = {
 
 export async function runOrchestrator(prompt: string, cwd = "."): Promise<string> {
   const systemPrompt = loadSystemPrompt();
-  let result = "";
 
-  await claudeLimiter.wrap(async () => {
-    for await (const message of query({
-      prompt,
-      options: {
-        systemPrompt,
-        allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "Agent"],
-        permissionMode: "default",
-        cwd,
-        model: "claude-opus-4-6",
-        maxTurns: 100,
-        thinking: { type: "adaptive" },
-        agents: SUBAGENTS,
-      } as Options,
-    })) {
-      if (message.type === "result" && message.subtype === "success") result = message.result;
-    }
-  });
-
-  return result;
+  return runWithFallback(
+    [
+      {
+        name: "claude-sdk",
+        run: async () => {
+          let result = "";
+          await claudeLimiter.wrap(async () => {
+            for await (const message of query({
+              prompt,
+              options: {
+                systemPrompt,
+                allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "Agent"],
+                permissionMode: "default",
+                cwd,
+                model: "claude-opus-4-6",
+                maxTurns: 100,
+                thinking: { type: "adaptive" },
+                agents: SUBAGENTS,
+              } as Options,
+            })) {
+              if (message.type === "result" && message.subtype === "success") result = message.result;
+            }
+          });
+          return result;
+        },
+      },
+      {
+        name: "claude-api",
+        run: () => runClaudeDirectAgent(prompt, systemPrompt, cwd, 100),
+      },
+      {
+        name: "mistral",
+        run: () => askMistral(prompt, {
+          systemPrompt: systemPrompt + "\n\nNote: You cannot execute tools or spawn subagents. Provide a detailed strategic analysis, recommended commands, and findings.",
+          maxTokens: 8192,
+        }),
+      },
+      {
+        name: "gemini",
+        run: () => askGemini(prompt, {
+          systemInstruction: systemPrompt + "\n\nNote: You cannot execute tools. Provide detailed strategic guidance.",
+          maxOutputTokens: 8192,
+        }),
+      },
+    ],
+    "orchestrator",
+  );
 }

@@ -1,10 +1,12 @@
 /**
- * Documenter Agent — powered by Gemini 2.0 Flash
+ * Documenter Agent — powered by Gemini 2.0 Flash with Mistral fallback
  * Handles large-context scan output analysis and security report generation.
- * Gemini's 1M token context window makes it ideal for processing large scan outputs.
+ * Fallback: Gemini → Mistral
  */
 
 import { askGemini } from "../lib/geminiClient.js";
+import { askMistral } from "../lib/mistralClient.js";
+import { runWithFallback } from "../lib/fallbackRouter.js";
 
 const REPORT_SYSTEM = `You are a senior security consultant writing professional penetration testing reports.
 
@@ -19,9 +21,37 @@ Report standards:
 
 Output format: Valid GitHub-Flavored Markdown.`;
 
+async function docQuery(
+  prompt: string,
+  opts: { maxTokens?: number; temperature?: number } = {},
+): Promise<string> {
+  return runWithFallback(
+    [
+      {
+        name: "gemini",
+        run: () => askGemini(prompt, {
+          systemInstruction: REPORT_SYSTEM,
+          maxOutputTokens: opts.maxTokens ?? 8192,
+          temperature: opts.temperature ?? 0.15,
+        }),
+      },
+      {
+        name: "mistral",
+        run: () => askMistral(prompt, {
+          systemPrompt: REPORT_SYSTEM,
+          maxTokens: Math.min(opts.maxTokens ?? 8192, 8192),
+          temperature: opts.temperature ?? 0.15,
+        }),
+      },
+    ],
+    "documenter",
+  );
+}
+
 /** Generate a full security assessment report from session data */
 export async function generateReport(sessionData: string, target: string): Promise<string> {
-  const prompt = `Generate a complete professional security assessment report for target: ${target}
+  return docQuery(
+    `Generate a complete professional security assessment report for target: ${target}
 
 Session data (scan outputs, findings, tool results):
 ${sessionData}
@@ -35,18 +65,14 @@ Structure:
 ## Findings (sorted by severity)
 ## Proof of Access (if any)
 ## Remediation Roadmap
-## Technical Appendix`;
-
-  return askGemini(prompt, {
-    systemInstruction: REPORT_SYSTEM,
-    maxOutputTokens: 16384,
-    temperature: 0.15,
-  });
+## Technical Appendix`,
+    { maxTokens: 16384, temperature: 0.15 },
+  );
 }
 
 /** Analyse large scan output and extract structured findings */
 export async function analyseScanOutput(toolName: string, rawOutput: string): Promise<string> {
-  return askGemini(
+  return docQuery(
     `Analyse this ${toolName} scan output and extract ALL security-relevant findings:
 
 ${rawOutput}
@@ -60,13 +86,13 @@ For each finding provide:
 - Recommended next action
 
 Format as structured markdown. Sort by severity descending.`,
-    { systemInstruction: REPORT_SYSTEM, temperature: 0.1 },
+    { temperature: 0.1 },
   );
 }
 
 /** Correlate findings from multiple tools and identify patterns */
 export async function correlateFindings(allFindings: string): Promise<string> {
-  return askGemini(
+  return docQuery(
     `Correlate and de-duplicate these security findings from multiple tools.
 Identify:
 1. Confirmed vulnerabilities (found by multiple tools)
@@ -78,13 +104,13 @@ Findings:
 ${allFindings}
 
 Output: Prioritised, de-duplicated finding list with correlation notes.`,
-    { systemInstruction: REPORT_SYSTEM, temperature: 0.1 },
+    { temperature: 0.1 },
   );
 }
 
 /** Compare two session reports and produce an improvement delta */
 export async function compareSessions(session1: string, session2: string): Promise<string> {
-  return askGemini(
+  return docQuery(
     `Compare these two security assessment sessions:
 
 SESSION 1 (older):
@@ -99,11 +125,11 @@ Produce:
 - Still present (unresolved)
 - Risk trend: ↑ worse / ↓ better / → stable
 - Overall security posture change`,
-    { systemInstruction: REPORT_SYSTEM, temperature: 0.1 },
+    { temperature: 0.1 },
   );
 }
 
-/** Incremental: add a single confirmed finding to the live report file */
+/** Incremental: format a single confirmed finding as a report section */
 export async function formatFinding(finding: {
   title: string;
   severity: string;
@@ -113,7 +139,7 @@ export async function formatFinding(finding: {
   impact: string;
   remediation: string;
 }): Promise<string> {
-  return askGemini(
+  return docQuery(
     `Format this security finding as a professional report section in GitHub-Flavored Markdown:
 
 ${JSON.stringify(finding, null, 2)}
@@ -129,6 +155,6 @@ Use this exact structure:
 **Steps to Reproduce:**
 **Impact:**
 **Remediation:**`,
-    { systemInstruction: REPORT_SYSTEM, temperature: 0.1, maxOutputTokens: 1024 },
+    { maxTokens: 1024, temperature: 0.1 },
   );
 }

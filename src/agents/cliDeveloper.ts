@@ -1,10 +1,15 @@
 /**
  * CLI Developer Agent — Claude Opus 4.6 with adaptive thinking
  * Handles workspace setup, tool installation, and custom script writing.
+ * Fallback: Agent SDK → Direct API → Mistral → Gemini
  */
 
 import { query, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeLimiter } from "../lib/rateLimiter.js";
+import { runClaudeDirectAgent } from "../lib/claudeDirectClient.js";
+import { runWithFallback } from "../lib/fallbackRouter.js";
+import { askMistral } from "../lib/mistralClient.js";
+import { askGemini } from "../lib/geminiClient.js";
 
 const SYSTEM_PROMPT = `You are the CLI Developer for VulnScout v2 on Kali Linux.
 
@@ -30,24 +35,51 @@ Be autonomous. Complete the full task without asking questions.`;
 
 export async function runCliDeveloper(prompt: string, cwd = ".", target = ""): Promise<string> {
   const fullPrompt = target ? `Target: ${target}\n\n${prompt}` : prompt;
-  let result = "";
 
-  await claudeLimiter.wrap(async () => {
-    for await (const message of query({
-      prompt: fullPrompt,
-      options: {
-        systemPrompt: SYSTEM_PROMPT,
-        allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
-        permissionMode: "acceptEdits",
-        cwd,
-        model: "claude-opus-4-6",
-        maxTurns: 40,
-        thinking: { type: "adaptive" },
-      } as Options,
-    })) {
-      if (message.type === "result" && message.subtype === "success") result = message.result;
-    }
-  });
-
-  return result;
+  return runWithFallback(
+    [
+      {
+        name: "claude-sdk",
+        run: async () => {
+          let result = "";
+          await claudeLimiter.wrap(async () => {
+            for await (const message of query({
+              prompt: fullPrompt,
+              options: {
+                systemPrompt: SYSTEM_PROMPT,
+                allowedTools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+                permissionMode: "acceptEdits",
+                cwd,
+                model: "claude-opus-4-6",
+                maxTurns: 40,
+                thinking: { type: "adaptive" },
+              } as Options,
+            })) {
+              if (message.type === "result" && message.subtype === "success") result = message.result;
+            }
+          });
+          return result;
+        },
+      },
+      {
+        name: "claude-api",
+        run: () => runClaudeDirectAgent(fullPrompt, SYSTEM_PROMPT, cwd, 40),
+      },
+      {
+        name: "mistral",
+        run: () => askMistral(fullPrompt, {
+          systemPrompt: SYSTEM_PROMPT + "\n\nNote: You cannot execute tools. Provide the exact commands, scripts, and steps the user should run.",
+          maxTokens: 4096,
+        }),
+      },
+      {
+        name: "gemini",
+        run: () => askGemini(fullPrompt, {
+          systemInstruction: SYSTEM_PROMPT + "\n\nNote: You cannot execute tools. Provide exact commands and scripts.",
+          maxOutputTokens: 4096,
+        }),
+      },
+    ],
+    "cli-dev",
+  );
 }

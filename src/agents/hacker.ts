@@ -1,10 +1,15 @@
 /**
  * Hacker Agent — Claude Opus 4.6 with adaptive thinking + Mistral intel assist
  * Executes security tools autonomously. Pauses only for exploitation.
+ * Fallback: Agent SDK → Direct API → Mistral → Gemini
  */
 
 import { query, type Options, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeLimiter } from "../lib/rateLimiter.js";
+import { runClaudeDirectAgent } from "../lib/claudeDirectClient.js";
+import { runWithFallback } from "../lib/fallbackRouter.js";
+import { askMistral } from "../lib/mistralClient.js";
+import { askGemini } from "../lib/geminiClient.js";
 import { lookupCve, recommendTools, modelThreats } from "./intel.js";
 
 const SYSTEM_PROMPT = `You are the Hacker (Security Researcher) for VulnScout v2 on Kali Linux.
@@ -53,26 +58,53 @@ export async function runHacker(
 ): Promise<string> {
   const context = intelContext ? `\n\nINTEL CONTEXT:\n${intelContext}\n\n` : "";
   const fullPrompt = target ? `Target: ${target}${context}\n${prompt}` : `${context}${prompt}`;
-  let result = "";
 
-  await claudeLimiter.wrap(async () => {
-    for await (const message of query({
-      prompt: fullPrompt,
-      options: {
-        systemPrompt: SYSTEM_PROMPT,
-        allowedTools: ["Read", "Write", "Bash", "Glob", "Grep", "WebSearch"],
-        permissionMode: "default",
-        cwd,
-        model: "claude-opus-4-6",
-        maxTurns: 50,
-        thinking: { type: "adaptive" },
-      } as Options,
-    })) {
-      if (message.type === "result" && message.subtype === "success") result = message.result;
-    }
-  });
-
-  return result;
+  return runWithFallback(
+    [
+      {
+        name: "claude-sdk",
+        run: async () => {
+          let result = "";
+          await claudeLimiter.wrap(async () => {
+            for await (const message of query({
+              prompt: fullPrompt,
+              options: {
+                systemPrompt: SYSTEM_PROMPT,
+                allowedTools: ["Read", "Write", "Bash", "Glob", "Grep", "WebSearch"],
+                permissionMode: "default",
+                cwd,
+                model: "claude-opus-4-6",
+                maxTurns: 50,
+                thinking: { type: "adaptive" },
+              } as Options,
+            })) {
+              if (message.type === "result" && message.subtype === "success") result = message.result;
+            }
+          });
+          return result;
+        },
+      },
+      {
+        name: "claude-api",
+        run: () => runClaudeDirectAgent(fullPrompt, SYSTEM_PROMPT, cwd, 50),
+      },
+      {
+        name: "mistral",
+        run: () => askMistral(fullPrompt, {
+          systemPrompt: SYSTEM_PROMPT + "\n\nNote: You cannot execute tools in this mode. Provide detailed analysis, commands to run, and findings based on the information provided.",
+          maxTokens: 4096,
+        }),
+      },
+      {
+        name: "gemini",
+        run: () => askGemini(fullPrompt, {
+          systemInstruction: SYSTEM_PROMPT + "\n\nNote: You cannot execute tools in this mode. Provide detailed analysis and guidance.",
+          maxOutputTokens: 4096,
+        }),
+      },
+    ],
+    "hacker",
+  );
 }
 
 /** Hacker + pre-fetched Mistral intel for smarter decisions */

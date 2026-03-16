@@ -11,8 +11,19 @@ const BANNER = `
 
 type AgentName = "orchestrator" | "hacker" | "cli-dev" | "documenter" | "intel";
 
+function printBackends(): void {
+  const checks = [
+    { name: "Claude (Agent SDK / Direct)", key: process.env.ANTHROPIC_API_KEY },
+    { name: "Mistral Large", key: process.env.MISTRAL_API_KEY },
+    { name: "Gemini 2.0 Flash", key: process.env.GEMINI_API_KEY },
+  ];
+  const lines = checks.map((c) => `  ${c.key ? "✓" : "✗"} ${c.name}`);
+  console.log(lines.join("\n"));
+}
+
 async function dispatch(agent: AgentName, prompt: string, cwd: string): Promise<void> {
   console.log(BANNER);
+  printBackends();
   console.log(`  Agent  : ${agent.toUpperCase()}`);
   console.log(`  Input  : ${prompt}`);
   console.log(`  CWD    : ${cwd}`);
