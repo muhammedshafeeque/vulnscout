@@ -1,0 +1,21 @@
+{
+  "name": "vulnscout",
+  "version": "2.0.0",
+  "description": "VulnScout v2 — Adaptive Multi-Agent Security Research System",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "dev": "tsx watch src/main.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "latest",
+    "@google/generative-ai": "^0.21.0",
+    "@mistralai/mistralai": "^1.3.6",
+    "commander": "^12.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
